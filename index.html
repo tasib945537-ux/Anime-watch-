@@ -38,7 +38,15 @@ async function importSharedFile(file){if(!file)return;try{const obj=JSON.parse(a
 function openImage(src){if(!src)return;$('imageViewerContent').src=src;$('imageViewer').showModal()}
 const VAULT_URL='https://jqccqhwzgncqmefdcrsx.supabase.co',VAULT_KEY='sb_publishable_gPyMgKmEe7b15d5ciEe5-A_2MobSl7o';let authClient=window.supabase.createClient(VAULT_URL,VAULT_KEY);
 function authStatus(t){$('authStatus').textContent=t}function usernameEmail(u){return u.trim().toLowerCase()+'@users.project-vault.invalid'}function slugify(s){return (s||'project').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,38)||'project'}
+const syncLocks=new Map();
 async function syncProject(p){
+ const key=p.id;
+ if(syncLocks.has(key))return syncLocks.get(key);
+ const job=syncProjectUnlocked(p);
+ syncLocks.set(key,job);
+ try{return await job}finally{if(syncLocks.get(key)===job)syncLocks.delete(key)}
+}
+async function syncProjectUnlocked(p){
  const {data:{user},error:authError}=await authClient.auth.getUser();
  if(authError)throw authError;
  if(!user)return;
