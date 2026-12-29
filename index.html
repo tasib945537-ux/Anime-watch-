@@ -79,7 +79,7 @@ async function syncProjectUnlocked(p){
  if(authError)throw authError;
  if(!user)return;
  const slug=p.slug||slugify(p.name)+'-'+crypto.randomUUID().slice(0,6);
- const row={owner_id:user.id,slug,name:p.name,category:p.category||'Other',status:p.status||'Planning',notes:p.notes||'',source_url:p.sourceUrl||'',visibility:p.visibility||'private',updated_at:new Date(p.updated||Date.now()).toISOString()};
+ const row={owner_id:user.id,slug,name:p.name,category:p.category||'Other',status:p.status||'Planning',notes:p.notes||'',source_url:p.sourceUrl||'',visibility:p.visibility||'private',share_enabled:p.visibility==='public',updated_at:new Date(p.updated||Date.now()).toISOString()};
  let existing=null;
  if(p.cloudId){
   const {data,error}=await authClient.from('projects').select('id,slug').eq('id',p.cloudId).eq('owner_id',user.id).maybeSingle();
