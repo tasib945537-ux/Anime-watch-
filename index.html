@@ -33,12 +33,58 @@ $('importLink').onclick=()=>{let u=safeUrl($('quickLink').value.trim());if(!u){a
 $('backup').onclick=$('backup2').onclick=backup;$('newProject').onclick=$('createHome').onclick=()=>form();$('browse').onclick=$('allProjects').onclick=()=>page('projects');$('search').oninput=render;document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>page(b.dataset.view));document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function downloadJson(obj,name){const blob=new Blob([JSON.stringify(obj)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2500)}
 function toB64Url(text){const bytes=new TextEncoder().encode(text);let bin='';for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')}function fromB64Url(value){const b=value.replace(/-/g,'+').replace(/_/g,'/');const bin=atob(b+'='.repeat((4-b.length%4)%4));const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));return new TextDecoder().decode(bytes)}
-async function sharePackage(kind){if(!current)return;const p=(await all()).find(x=>x.id===current.id);if(!p)return;const {data:{user}}=await authClient.auth.getUser();if(!user){alert('Sign in first to create a permanent share URL.');page('account');return}try{await syncProject(p);const {data:pr,error}=await authClient.from('projects').update({share_enabled:true}).eq('slug',p.slug).select('slug,share_token').single();if(error)throw error;const url=location.origin+location.pathname+'?p='+encodeURIComponent(pr.slug)+'&share='+encodeURIComponent(pr.share_token);try{await navigator.clipboard.writeText(url);alert('Permanent project URL copied. Anyone with this link can view it.')}catch(e){prompt('Copy permanent share URL:',url)}}catch(e){alert('Could not create share URL: '+e.message)}}
+async function sharePackage(kind){if(!current)return;const p=(await all()).find(x=>x.id===current.id);if(!p)return;const {data:{user},error:authError}=await authClient.auth.getUser();if(authError){alert('Sign-in check failed: '+authError.message);return}if(!user){alert('Sign in first to create a permanent share URL.');page('account');return}try{await syncProject(p);const {data:pr,error}=await authClient.from('projects').update({share_enabled:true}).eq('id',p.cloudId).eq('owner_id',user.id).select('slug,share_token').single();if(error)throw error;if(!pr?.slug||!pr?.share_token)throw Error('Share token was not returned.');const url=location.origin+location.pathname+'?p='+encodeURIComponent(pr.slug)+'&share='+encodeURIComponent(pr.share_token);try{await navigator.clipboard.writeText(url);alert('Permanent project URL copied. Anyone with this link can view it.')}catch(e){prompt('Copy permanent share URL:',url)}}catch(e){alert('Could not create share URL: '+e.message)}}
 async function importSharedFile(file){if(!file)return;try{const obj=JSON.parse(await file.text());let p=obj.format==='ProjectVaultShare'?obj.project:obj.format==='ProjectVaultChatShare'?{...obj.project,messages:obj.messages||[],files:obj.files||[]}:null;if(!p||!p.name)throw Error('Not a Project Vault share file.');if((await all()).some(x=>x.id===p.id))p.id=crypto.randomUUID();p.files=Array.isArray(p.files)?p.files:[];p.messages=Array.isArray(p.messages)?p.messages:[];p.created=Date.now();p.updated=Date.now();p.deleted=false;await put(p);current=p;await render();page('chat');alert('Imported. The shared images and files are now available in this browser.')}catch(e){alert('Import failed: '+e.message)}}
 function openImage(src){if(!src)return;$('imageViewerContent').src=src;$('imageViewer').showModal()}
 const VAULT_URL='https://jqccqhwzgncqmefdcrsx.supabase.co',VAULT_KEY='sb_publishable_gPyMgKmEe7b15d5ciEe5-A_2MobSl7o';let authClient=window.supabase.createClient(VAULT_URL,VAULT_KEY);
 function authStatus(t){$('authStatus').textContent=t}function usernameEmail(u){return u.trim().toLowerCase()+'@users.project-vault.invalid'}function slugify(s){return (s||'project').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,38)||'project'}
-async function syncProject(p){const {data:{user}}=await authClient.auth.getUser();if(!user)return;let slug=p.slug||slugify(p.name)+'-'+crypto.randomUUID().slice(0,6);const row={owner_id:user.id,slug,name:p.name,category:p.category||'Other',status:p.status||'Planning',notes:p.notes||'',source_url:p.sourceUrl||'',updated_at:new Date(p.updated||Date.now()).toISOString()};const {data:pr,error:pe}=await authClient.from('projects').upsert(row,{onConflict:'slug'}).select().single();if(pe)throw pe;p.slug=pr.slug;p.cloudId=pr.id;await put(p);const {error:de}=await authClient.from('project_messages').delete().eq('project_id',pr.id);if(de)throw de;if((p.messages||[]).length){const rows=p.messages.map(m=>({id:m.id,project_id:pr.id,owner_id:user.id,body:m.text,created_at:new Date(m.time||Date.now()).toISOString()}));const {error}=await authClient.from('project_messages').upsert(rows);if(error)throw error}for(const f of (p.files||[])){if(f.cloudPath)continue;const path=user.id+'/'+pr.id+'/'+f.id+'-'+f.name.replace(/[^a-zA-Z0-9._-]/g,'_');const blob=await (await fetch(f.data)).blob();const {error:ue}=await authClient.storage.from('project-vault-files').upload(path,blob,{contentType:f.type||'application/octet-stream',upsert:true});if(ue)throw ue;const {data:{publicUrl}}=authClient.storage.from('project-vault-files').getPublicUrl(path);const {error:fe}=await authClient.from('project_files').upsert({id:f.id,project_id:pr.id,owner_id:user.id,file_name:f.name,mime_type:f.type,size_bytes:f.size,object_path:publicUrl});if(fe)throw fe;f.cloudPath=path;f.data=publicUrl;await put(p)}}
+async function syncProject(p){
+ const {data:{user},error:authError}=await authClient.auth.getUser();
+ if(authError)throw authError;
+ if(!user)return;
+ const slug=p.slug||slugify(p.name)+'-'+crypto.randomUUID().slice(0,6);
+ const row={owner_id:user.id,slug,name:p.name,category:p.category||'Other',status:p.status||'Planning',notes:p.notes||'',source_url:p.sourceUrl||'',updated_at:new Date(p.updated||Date.now()).toISOString()};
+ let existing=null;
+ if(p.cloudId){
+  const {data,error}=await authClient.from('projects').select('id,slug').eq('id',p.cloudId).eq('owner_id',user.id).maybeSingle();
+  if(error)throw error;
+  existing=data;
+ }
+ if(!existing){
+  const {data,error}=await authClient.from('projects').select('id,slug').eq('slug',slug).eq('owner_id',user.id).maybeSingle();
+  if(error)throw error;
+  existing=data;
+ }
+ let pr;
+ if(existing){
+  const {data,error}=await authClient.from('projects').update(row).eq('id',existing.id).eq('owner_id',user.id).select('id,slug').single();
+  if(error)throw error;
+  pr=data;
+ }else{
+  const {data,error}=await authClient.from('projects').insert(row).select('id,slug').single();
+  if(error)throw error;
+  pr=data;
+ }
+ p.slug=pr.slug;p.cloudId=pr.id;await put(p);
+ const {error:de}=await authClient.from('project_messages').delete().eq('project_id',pr.id).eq('owner_id',user.id);
+ if(de)throw de;
+ if((p.messages||[]).length){
+  const rows=p.messages.map(m=>({id:m.id,project_id:pr.id,owner_id:user.id,body:m.text,created_at:new Date(m.time||Date.now()).toISOString()}));
+  const {error}=await authClient.from('project_messages').upsert(rows,{onConflict:'id'});
+  if(error)throw error;
+ }
+ for(const f of (p.files||[])){
+  if(f.cloudPath)continue;
+  const path=user.id+'/'+pr.id+'/'+f.id+'-'+f.name.replace(/[^a-zA-Z0-9._-]/g,'_');
+  const blob=await (await fetch(f.data)).blob();
+  const {error:ue}=await authClient.storage.from('project-vault-files').upload(path,blob,{contentType:f.type||'application/octet-stream',upsert:true});
+  if(ue)throw ue;
+  const {data:{publicUrl}}=authClient.storage.from('project-vault-files').getPublicUrl(path);
+  const {error:fe}=await authClient.from('project_files').upsert({id:f.id,project_id:pr.id,owner_id:user.id,file_name:f.name,mime_type:f.type,size_bytes:f.size,object_path:publicUrl},{onConflict:'id'});
+  if(fe)throw fe;
+  f.cloudPath=path;f.data=publicUrl;await put(p);
+ }
+}
 async function cloudSync(){const {data:{user}}=await authClient.auth.getUser();if(!user)return;const local=await all();for(const p of local.filter(x=>!x.deleted))await syncProject(p);const {data:rows,error}=await authClient.from('projects').select('*,project_messages(*),project_files(*)').eq('owner_id',user.id).order('updated_at',{ascending:false});if(error)throw error;for(const row of rows){let p=local.find(x=>x.slug===row.slug);const msgs=(row.project_messages||[]).map(m=>({id:m.id,text:m.body,time:new Date(m.created_at).getTime()}));const files=(row.project_files||[]).map(f=>({id:f.id,name:f.file_name,type:f.mime_type,size:f.size_bytes,data:f.object_path,cloudPath:f.object_path,added:new Date(f.created_at).getTime()}));if(!p)p={id:row.id,name:row.name,category:row.category,status:row.status,notes:row.notes,sourceUrl:row.source_url,tags:[],files,messages:msgs,created:Date.now(),updated:new Date(row.updated_at).getTime(),deleted:false,slug:row.slug,cloudId:row.id};else{p.slug=row.slug;p.cloudId=row.id;p.messages=msgs;p.files=files;p.updated=new Date(row.updated_at).getTime()}await put(p)}await render()}
 async function initAuth(){const {data:{session}}=await authClient.auth.getSession();if(session){$('authHeading').textContent='Signed in';$('signOut').classList.remove('hidden');authStatus('Syncing cloud projects…');try{await cloudSync();authStatus('Cloud sync complete.')}catch(e){authStatus('Sync error: '+e.message)}}}
 async function emailAuth(signup){const username=$('authUsername').value.trim().toLowerCase(),password=$('authPassword').value;if(!/^[a-z0-9_]{3,24}$/.test(username)||password.length<8){authStatus('Username 3–24 letters/numbers/underscore; password 8+ characters.');return}let result;if(signup){const first_name=$('firstName').value.trim(),last_name=$('lastName').value.trim();if(!first_name||!last_name){authStatus('First name and last name are required.');return}result=await authClient.auth.signUp({email:usernameEmail(username),password,options:{data:{first_name,last_name,username,full_name:first_name+' '+last_name}}});if(!result.error&&result.data.user&&result.data.session){const {error}=await authClient.from('profiles').upsert({id:result.data.user.id,first_name,last_name,username});if(error){authStatus(error.message);return}}}else result=await authClient.auth.signInWithPassword({email:usernameEmail(username),password});if(result.error){authStatus(result.error.message);return}if(signup&&!result.data.session){authStatus('Account created, but email confirmation is enabled on the auth service. Username-only login needs confirmation disabled first.');return}$('authHeading').textContent='Signed in';$('signOut').classList.remove('hidden');authStatus('Syncing projects…');try{await cloudSync();authStatus('Signed in. Cloud sync complete.')}catch(e){authStatus('Sync error: '+e.message)}}
