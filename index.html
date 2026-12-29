@@ -33,7 +33,35 @@ $('importLink').onclick=()=>{let u=safeUrl($('quickLink').value.trim());if(!u){a
 const backupBtn=$('backup');if(backupBtn)backupBtn.onclick=backup;const backupBtn2=$('backup2');if(backupBtn2)backupBtn2.onclick=backup;$('newProject').onclick=$('createHome').onclick=()=>form();$('browse').onclick=$('allProjects').onclick=()=>page('projects');$('search').oninput=render;document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>page(b.dataset.view));document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function downloadJson(obj,name){const blob=new Blob([JSON.stringify(obj)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2500)}
 function toB64Url(text){const bytes=new TextEncoder().encode(text);let bin='';for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')}function fromB64Url(value){const b=value.replace(/-/g,'+').replace(/_/g,'/');const bin=atob(b+'='.repeat((4-b.length%4)%4));const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));return new TextDecoder().decode(bytes)}
-async function sharePackage(){if(!current)return;const p=(await all()).find(x=>x.id===current.id);if(!p)return;const {data:{user},error:authError}=await authClient.auth.getUser();if(authError){alert('Sign-in check failed: '+authError.message);return}if(!user){alert('Sign in first to create a permanent share link.');page('account');return}const btn=$('shareProject');btn.disabled=true;btn.textContent='Preparing link…';try{await syncProject(p);p.visibility='public';await syncProject(p);const {data:pr,error}=await authClient.from('projects').update({share_enabled:true,visibility:'public'}).eq('id',p.cloudId).eq('owner_id',user.id).select('slug,share_token').single();if(error)throw error;if(!pr?.slug||!pr?.share_token)throw Error('Share token was not returned.');const {data:profile,error:profileError}=await authClient.from('profiles').select('username').eq('id',user.id).single();if(profileError)throw profileError;const url=location.origin+'/'+encodeURIComponent(profile.username)+'/'+encodeURIComponent(pr.slug);const check=await fetch(VAULT_URL+'/rest/v1/rpc/get_public_project',{method:'POST',headers:{apikey:VAULT_KEY,'Content-Type':'application/json'},body:JSON.stringify({p_username:profile.username,p_slug:pr.slug})});if(!check.ok)throw Error('Public link check failed (HTTP '+check.status+'). The link was not copied.');const publicData=await check.json();if(!publicData?.project?.slug)throw Error('The public project URL check returned no project. The link was not copied.');try{await navigator.clipboard.writeText(url);alert('Public project URL copied and verified: '+url)}catch(e){prompt('Verified share link — copy it:',url)}}catch(e){alert('Could not create a working share link: '+e.message)}finally{btn.disabled=false;btn.textContent='Share project'}}
+async function sharePackage(){
+ if(!current)return;
+ const p=(await all()).find(x=>x.id===current.id);
+ if(!p)return;
+ const {data:{user},error:authError}=await authClient.auth.getUser();
+ if(authError){alert('Sign-in check failed: '+authError.message);return}
+ if(!user){alert('Sign in first to create a permanent share link.');page('account');return}
+ const btn=$('shareProject');btn.disabled=true;btn.textContent='Preparing link…';
+ try{
+  p.visibility='public';
+  await syncProject(p);
+  const {data:pr,error}=await authClient.from('projects')
+   .update({share_enabled:true,visibility:'public'})
+   .eq('id',p.cloudId).eq('owner_id',user.id).select('slug').single();
+  if(error)throw error;
+  if(!pr?.slug)throw Error('Project slug was not returned.');
+  const {data:profile,error:profileError}=await authClient.from('profiles').select('username').eq('id',user.id).single();
+  if(profileError)throw profileError;
+  const url=location.origin+'/'+encodeURIComponent(profile.username)+'/'+encodeURIComponent(pr.slug);
+  const {data:check,error:checkError}=await authClient.rpc('get_public_project',{p_username:profile.username,p_slug:pr.slug});
+  if(checkError)throw checkError;
+  if(!check?.project?.slug)throw Error('Public link verification failed. The project may still be private.');
+  p.slug=pr.slug;p.visibility='public';await put(p);current=p;
+  $('projectLink').innerHTML='<b>Visibility:</b> 🌐 Public<br><a href="'+esc(url)+'" target="_blank" rel="noopener" style="color:#9eafff">Open public project URL</a>';
+  try{await navigator.clipboard.writeText(url);alert('Public project URL copied and verified: '+url)}
+  catch(e){prompt('Verified public project URL — copy it:',url)}
+ }catch(e){alert('Could not create a working public link: '+(e.message||String(e)))}
+ finally{btn.disabled=false;btn.textContent='Share project'}
+}
 async function importSharedFile(file){if(!file)return;try{const obj=JSON.parse(await file.text());let p=obj.format==='ProjectVaultShare'?obj.project:obj.format==='ProjectVaultChatShare'?{...obj.project,messages:obj.messages||[],files:obj.files||[]}:null;if(!p||!p.name)throw Error('Not a Project Vault share file.');if((await all()).some(x=>x.id===p.id))p.id=crypto.randomUUID();p.files=Array.isArray(p.files)?p.files:[];p.messages=Array.isArray(p.messages)?p.messages:[];p.created=Date.now();p.updated=Date.now();p.deleted=false;await put(p);current=p;await render();page('chat');alert('Imported. The shared images and files are now available in this browser.')}catch(e){alert('Import failed: '+e.message)}}
 function openImage(src){if(!src)return;$('imageViewerContent').src=src;$('imageViewer').showModal()}
 const VAULT_URL='https://jqccqhwzgncqmefdcrsx.supabase.co',VAULT_KEY='sb_publishable_gPyMgKmEe7b15d5ciEe5-A_2MobSl7o';let authClient=window.supabase.createClient(VAULT_URL,VAULT_KEY);
@@ -113,7 +141,22 @@ $('shareProject').onclick=()=>sharePackage();$('accountBtn').onclick=()=>page('a
   document.title=(slug?data.project.name:profile.username)+' · Project Vault';
   document.body.innerHTML='<main style="max-width:980px;margin:34px auto;padding:22px;color:#eef3ff;font:15px system-ui"><div style="color:#9eacc5">PROJECT VAULT / <a style="color:#b8c4ff" href="/'+encodeURIComponent(profile.username)+'">@'+esc(profile.username)+'</a></div><h1 style="font-size:34px">'+(slug?esc(data.project.name):'@'+esc(profile.username))+'</h1><p style="color:#9eacc5">'+(slug?esc(data.project.category||'Project')+' · '+esc(data.project.status||''):'Public projects')+'</p>'+(slug?'<p>'+esc(data.project.notes||'')+'</p><h2>Timeline</h2><section>'+((data.messages||[]).map(m=>'<article style="white-space:pre-wrap;background:#17233a;padding:14px;border-radius:12px;margin:10px 0">'+esc(m.body)+'</article>').join(''))+'</section><h2>Files</h2><section>'+((data.files||[]).map(f=>'<article style="background:#17233a;padding:14px;border-radius:12px;margin:10px 0"><b>'+esc(f.file_name)+'</b><p><a style="color:#b8c4ff" href="'+esc(f.object_path)+'" target="_blank" rel="noopener">Open file</a></p></article>').join(''))+'</section>':'<section style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px">'+projects.map(p=>'<a href="/'+encodeURIComponent(username)+'/'+encodeURIComponent(p.slug)+'" style="display:block;text-decoration:none;color:#eef3ff;background:#17233a;border:1px solid #2c3b58;padding:18px;border-radius:14px"><b>'+esc(p.name)+'</b><p style="color:#9eacc5">'+esc(p.category||'')+' · '+esc(p.status||'')+'</p></a>').join('')+'</section>')+'<p style="color:#9eacc5;margin-top:30px">Public view · Project Vault</p></main>';
   return true;
- }catch(e){document.body.innerHTML='<main style="padding:30px;color:white;font:15px system-ui"><h2>Page not found or private</h2><p>This profile or project is unavailable, or it is private.</p><a href="/" style="color:#b8c4ff">Go to Project Vault</a></main>';return true}
+ }catch(e){
+  if(slug){
+   try{
+    const {data:{user}}=await authClient.auth.getUser();
+    if(user){
+     const {data:me}=await authClient.from('profiles').select('username').eq('id',user.id).maybeSingle();
+     const own=(await all()).find(x=>x.slug===slug&&x.cloudId&&!x.deleted);
+     if(me?.username&&me.username.toLowerCase()===username.toLowerCase()&&own){
+      current=own;page('chat');return true;
+     }
+    }
+   }catch(ownerError){console.warn('Private project route:',ownerError)}
+  }
+  document.body.innerHTML='<main style="padding:30px;color:white;font:15px system-ui"><h2>Page not found or private</h2><p>This profile or project is unavailable, or it is private. Sign in as the project owner to open a private project.</p><a href="/" style="color:#b8c4ff">Go to Project Vault</a></main>';
+  return true;
+ }
 }
 async function loadSharedLink(){const q=new URLSearchParams(location.search),slug=q.get('p'),token=q.get('share');if(!slug||!token)return false;try{const {data,error}=await authClient.rpc('get_shared_project',{p_slug:slug,p_token:token});if(error||!data)throw Error('Not found');const p=data.project,ms=data.messages||[],fs=data.files||[];document.title=p.name+' · Project Vault';document.body.innerHTML='<main style="max-width:900px;margin:30px auto;padding:20px;color:#eef3ff;font:15px system-ui"><div>PROJECT VAULT · SHARED VIEW</div><h1>'+esc(p.name)+'</h1><p>'+esc(p.category||'')+' · '+esc(p.status||'')+'</p><p>'+esc(p.notes||'')+'</p><h2>Conversation & files</h2><section id="sharedItems"></section><p>Read-only shared project</p></main>';document.getElementById('sharedItems').innerHTML=[...ms.map(m=>'<article style="white-space:pre-wrap;background:#17233a;padding:14px;margin:10px 0">'+esc(m.body)+'</article>'),...fs.map(f=>'<article style="background:#17233a;padding:14px;margin:10px 0"><b>'+esc(f.file_name)+'</b><div>'+(f.mime_type?.startsWith('image/')?'<img src="'+esc(f.object_path)+'" style="max-width:100%">':f.mime_type?.startsWith('video/')?'<video controls src="'+esc(f.object_path)+'" style="max-width:100%"></video>':'<a href="'+esc(f.object_path)+'">Download</a>')+'</div></article>')].join('')||'<p>No messages or files.</p>';return true}catch(e){document.body.innerHTML='<main style="padding:30px;color:white"><h2>Share link unavailable</h2><p>Invalid link or sharing disabled.</p></main>';return true}}
 openDB().then(async()=>{await render();await initAuth();if(new URLSearchParams(location.search).has('p'))await loadSharedLink();else await loadPrettyRoute();}).catch(e=>{console.error(e);authStatus('Local storage initialization failed: '+e.message)});
